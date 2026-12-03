@@ -71,8 +71,7 @@ import { GitGraphView } from "./GitGraphView";
 import { ScmOverflowMenu, ScmPromptDialog, type ScmPromptRequest } from "./ScmMenu";
 import { ScmRepoTabs } from "./ScmRepoTabs";
 import { runScmCommand } from "./scm-commands";
-import { useSpeechDictation } from "../../../lib/hooks/useSpeechDictation";
-import { useNativeLiveDictation } from "../../../lib/hooks/useNativeLiveDictation";
+import { useComposerDictation } from "../../../lib/hooks/useComposerDictation";
 import { SpeechDictationMicButton } from "../../SpeechDictationMicButton";
 
 type ScmTab = "changes" | "graph" | "branches";
@@ -281,27 +280,16 @@ export function ScmSidebar() {
   const [uiError, setUiError] = useState<string | null>(null);
   const messageRef = useRef(message);
   messageRef.current = message;
-  const inTauri =
-    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  const nativeDictation = useNativeLiveDictation({
+  const dictation = useComposerDictation({
     getBaseText: () => messageRef.current,
     onText: setMessage,
     onError: (msg) => setUiError(msg),
   });
-  const webDictation = useSpeechDictation({
-    getBaseText: () => messageRef.current,
-    onText: setMessage,
-    mode: "append",
-    stopOnSilence: false,
-  });
-  const listening = inTauri
-    ? nativeDictation.listening
-    : webDictation.listening;
+  const listening = dictation.listening;
 
   function toggleDictation() {
     setUiError(null);
-    if (inTauri) nativeDictation.toggle();
-    else webDictation.toggle();
+    dictation.toggle();
   }
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<string | null>(null);

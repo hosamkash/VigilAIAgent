@@ -38,8 +38,7 @@ import {
   compressImageDataUrl,
   enrichPromptWithImageAnalysis,
 } from "../lib/gemini-multimodal";
-import { useNativeLiveDictation } from "../lib/hooks/useNativeLiveDictation";
-import { useSpeechDictation } from "../lib/hooks/useSpeechDictation";
+import { useComposerDictation } from "../lib/hooks/useComposerDictation";
 import { SpeechDictationMicButton } from "./SpeechDictationMicButton";
 import { MessageVoiceBar } from "./MessageVoiceBar";
 import { ChatQuickSettingsButton } from "./ChatQuickSettings";
@@ -1076,41 +1075,21 @@ export function ChatPanel() {
     }
   }
 
-  /**
-   * Inside the Tauri webview, Web Speech (the VigilHub path) aborts the
-   * whole process on macOS. Live dictation runs in a separate helper instead.
-   */
-  const inTauri =
-    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   function applyDictatedText(text: string) {
     if (ignoreDictationRef.current) return;
     draftRef.current = text;
     setActiveDraft(text);
   }
 
-  const nativeDictation = useNativeLiveDictation({
+  const dictation = useComposerDictation({
     getBaseText: () => draftRef.current,
     onText: applyDictatedText,
     onError: (msg) => setComposerError(msg),
   });
-  const webDictation = useSpeechDictation({
-    getBaseText: () => draftRef.current,
-    onText: applyDictatedText,
-    mode: "append",
-    stopOnSilence: false,
-  });
-  const listening = inTauri
-    ? nativeDictation.listening
-    : webDictation.listening;
+  const listening = dictation.listening;
 
   async function stopDictationIfNeeded() {
-    if (inTauri && nativeDictation.listening) {
-      await nativeDictation.stop();
-      return;
-    }
-    if (!inTauri && webDictation.listening) {
-      webDictation.stop({ silent: true });
-    }
+    await dictation.stop();
   }
 
   const cloudConfigured = useCloudAuthStore((s) => s.configured);
@@ -1171,14 +1150,12 @@ export function ChatPanel() {
     setAttachments([]);
     useComposerContextStore.getState().clearChips();
     setComposerError(null);
-    if (inTauri && nativeDictation.listening) void nativeDictation.stop();
-    if (!inTauri && webDictation.listening) webDictation.stop({ silent: true });
+    void dictation.stop();
   }
 
   function toggleMic() {
     setComposerError(null);
-    if (inTauri) nativeDictation.toggle();
-    else webDictation.toggle();
+    dictation.toggle();
   }
 
   function messagesOf(tabId: string): ChatMessage[] {

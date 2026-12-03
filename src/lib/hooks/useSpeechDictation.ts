@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isMacOs, isTauriRuntime } from "../dictation-backend";
 
 type SpeechRecognitionLike = {
   lang: string;
@@ -31,6 +32,7 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 export type UseSpeechDictationOptions = {
   getBaseText: () => string;
   onText: (text: string) => void;
+  onError?: (message: string) => void;
   mode?: "replace" | "append";
   stopOnSilence?: boolean;
 };
@@ -80,6 +82,7 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 export function useSpeechDictation({
   getBaseText,
   onText,
+  onError,
   mode = "replace",
   stopOnSilence = true,
 }: UseSpeechDictationOptions) {
@@ -94,8 +97,10 @@ export function useSpeechDictation({
   const cursorRef = useRef(0);
   const onTextRef = useRef(onText);
   const getBaseTextRef = useRef(getBaseText);
+  const onErrorRef = useRef(onError);
   onTextRef.current = onText;
   getBaseTextRef.current = getBaseText;
+  onErrorRef.current = onError;
 
   const buildText = useCallback(
     (interim: string): string => {
@@ -178,10 +183,16 @@ export function useSpeechDictation({
     if (listening) return;
 
     // WKWebView + SpeechRecognition aborts the Tauri process on macOS.
-    if ("__TAURI_INTERNALS__" in window) return;
+    // Windows/Linux WebView2 is Chromium — Web Speech is the dictation path.
+    if (isTauriRuntime() && isMacOs()) return;
 
     const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) return;
+    if (!Ctor) {
+      onErrorRef.current?.(
+        "Speech-to-text is not available in this window. Allow the microphone, or type instead.",
+      );
+      return;
+    }
 
     baseRef.current = String(getBaseTextRef.current() || "");
     committedRef.current = "";
@@ -231,6 +242,11 @@ export function useSpeechDictation({
       commitInterimIfAny();
       recognitionRef.current = null;
       setListening(false);
+      if (err === "not-allowed" || err === "service-not-allowed") {
+        onErrorRef.current?.(
+          "Microphone or speech recognition was blocked. Allow access and try again.",
+        );
+      }
     };
 
     recognition.onend = () => {
@@ -257,13 +273,33 @@ export function useSpeechDictation({
       }
     };
 
-    try {
-      recognition.start();
-    } catch (error) {
-      console.error(error);
-      recognitionRef.current = null;
-      setListening(false);
-    }
+    void (async () => {
+      try {
+        if (navigator.mediaDevices?.getUserMedia) {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+          });
+          for (const track of stream.getTracks()) track.stop();
+        }
+      } catch {
+        recognitionRef.current = null;
+        setListening(false);
+        onErrorRef.current?.(
+          "Microphone access was denied. Allow the mic for Vigil, then try again.",
+        );
+        return;
+      }
+      try {
+        recognition.start();
+      } catch (error) {
+        console.error(error);
+        recognitionRef.current = null;
+        setListening(false);
+        onErrorRef.current?.(
+          "Could not start speech-to-text. Check the microphone and try again.",
+        );
+      }
+    })();
   }, [listening, stopOnSilence, paint, commitInterimIfAny]);
 
   const toggle = useCallback(() => {

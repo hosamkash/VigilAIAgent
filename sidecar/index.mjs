@@ -15,17 +15,6 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  list_files,
-  read_file,
-  write_file,
-  buildVigilExtraTools,
-  cancelActiveCommand,
-  ensureCodeIndex,
-  buildCodeIndex,
-  upsertIndexedFile,
-  getCodeIndexStatus,
-} from "./tools.mjs";
 import { importNeighbors } from "./code-index.mjs";
 import { vercelWebEnvOp } from "./vercel-web-env.mjs";
 import { createCheckpointWriter, installWriteCapture } from "./checkpoints.mjs";
@@ -41,6 +30,13 @@ import {
   extractPatchText,
 } from "./apply-patch-files.mjs";
 import { formatProjectScriptTips } from "./project-scripts.mjs";
+
+/** Heavy tools (Playwright, SQL, Cline extras) — not loaded until a real request. */
+let toolsPromise = null;
+function getTools() {
+  if (!toolsPromise) toolsPromise = import("./tools.mjs");
+  return toolsPromise;
+}
 
 const PORT = Number(process.env.VIGIL_SIDECAR_PORT || 47821);
 const SECRET = process.env.VIGIL_LAUNCH_SECRET || "";
@@ -331,6 +327,11 @@ async function startWithModel(
 }
 
 async function runClineTask(payload, emit) {
+  const {
+    buildVigilExtraTools,
+    ensureCodeIndex,
+    upsertIndexedFile,
+  } = await getTools();
   const ClineCore = await loadClineCore();
   const { providerId, modelId } = resolveProviderAndModel(payload);
   const apiKey = payload.apiKey;
@@ -654,11 +655,15 @@ function isPingRequest(req, payload) {
   return payload.op === "ping" || url === "/ping" || url.startsWith("/ping?");
 }
 
-const server = createServer(async (req, res) => {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  const body = Buffer.concat(chunks).toString("utf8");
-  const sig = req.headers["x-vigil-hmac"] || "";
+export async function handleSidecarHttp(req, res, pre = null) {
+  let body = pre?.body;
+  let sig = pre?.sig;
+  if (body == null) {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    body = Buffer.concat(chunks).toString("utf8");
+    sig = req.headers["x-vigil-hmac"] || "";
+  }
 
   if (!verify(body || "", String(sig))) {
     res.writeHead(401, { "content-type": "application/json" });
@@ -671,6 +676,31 @@ const server = createServer(async (req, res) => {
 
     const requestCwd =
       String(payload.cwd || BOOT_CWD).replace(/\/+$/, "") || BOOT_CWD;
+
+    if (isPingRequest(req, payload)) {
+      const out = JSON.stringify({
+        ok: true,
+        sessionId: SESSION_ID,
+        cwd: BOOT_CWD,
+      });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-vigil-hmac": sign(out),
+      });
+      res.end(out);
+      return;
+    }
+
+    const {
+      list_files,
+      read_file,
+      write_file,
+      cancelActiveCommand,
+      ensureCodeIndex,
+      buildCodeIndex,
+      upsertIndexedFile,
+      getCodeIndexStatus,
+    } = await getTools();
 
     if (payload.op === "list_files") {
       const result = await list_files(payload.path || ".", requestCwd);
@@ -1012,20 +1042,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    if (isPingRequest(req, payload)) {
-      const out = JSON.stringify({
-        ok: true,
-        sessionId: SESSION_ID,
-        cwd: BOOT_CWD,
-      });
-      res.writeHead(200, {
-        "content-type": "application/json",
-        "x-vigil-hmac": sign(out),
-      });
-      res.end(out);
-      return;
-    }
-
     if (isRunTaskRequest(req, payload)) {
       res.writeHead(200, {
         "content-type": "application/x-ndjson",
@@ -1063,8 +1079,15 @@ const server = createServer(async (req, res) => {
     res.writeHead(500, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: String(err) }));
   }
-});
+}
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`[vigil-sidecar] listening on 127.0.0.1:${PORT}`);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  path.normalize(path.resolve(process.argv[1])) ===
+    path.normalize(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  createServer(handleSidecarHttp).listen(PORT, "127.0.0.1", () => {
+    console.log(`[vigil-sidecar] listening on 127.0.0.1:${PORT}`);
+  });
+}

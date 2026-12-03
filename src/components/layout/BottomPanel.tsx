@@ -207,10 +207,32 @@ export function BottomPanel({ fill = false }: { fill?: boolean }) {
       },
     );
     term.loadAddon(webLinks);
-    term.open(hostRef.current);
+    const pasteHost = hostRef.current;
+    term.open(pasteHost);
+    term.focus();
     termRef.current = term;
     fitRef.current = fit;
     setTermReady(true);
+
+    let lastPasteAt = 0;
+    const applyPaste = (text: string) => {
+      if (!text) return;
+      const now = Date.now();
+      if (now - lastPasteAt < 400) return;
+      if (!insertIntoInputRef.current(text)) {
+        notify(busyRef.current ? "Terminal is busy" : "Nothing to paste");
+        return;
+      }
+      lastPasteAt = now;
+    };
+    const onBrowserPaste = (event: ClipboardEvent) => {
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (!text) return;
+      event.preventDefault();
+      event.stopPropagation();
+      applyPaste(text);
+    };
+    pasteHost.addEventListener("paste", onBrowserPaste);
 
     const fitHost = hostRef.current.parentElement ?? hostRef.current;
     let fittedWidth = 0;
@@ -265,6 +287,23 @@ export function BottomPanel({ fill = false }: { fill?: boolean }) {
         return true;
       }
 
+      if (shortcut.action === "paste") {
+        // Do not preventDefault — the browser `paste` event carries clipboardData
+        // (navigator.clipboard.readText often fails inside Tauri WebView).
+        window.setTimeout(() => {
+          if (Date.now() - lastPasteAt < 400) return;
+          void navigator.clipboard
+            ?.readText()
+            .then((text) => applyPaste(text))
+            .catch(() => {
+              if (Date.now() - lastPasteAt >= 400) {
+                notify("Could not paste — click the terminal, then Ctrl+V / ⌘V");
+              }
+            });
+        }, 50);
+        return false;
+      }
+
       event.preventDefault();
       event.stopPropagation();
 
@@ -286,18 +325,6 @@ export function BottomPanel({ fill = false }: { fill?: boolean }) {
             () => notify("Could not copy"),
           );
         }
-        return false;
-      }
-
-      if (shortcut.action === "paste") {
-        void navigator.clipboard
-          ?.readText()
-          .then((text) => {
-            if (!insertIntoInputRef.current(text)) {
-              notify(busyRef.current ? "Terminal is busy" : "Nothing to paste");
-            }
-          })
-          .catch(() => notify("Could not read clipboard"));
         return false;
       }
 
@@ -389,6 +416,7 @@ export function BottomPanel({ fill = false }: { fill?: boolean }) {
       cancelAnimationFrame(fitFrame);
       window.clearTimeout(linkLeaveTimer.current);
       window.removeEventListener("resize", scheduleFit);
+      pasteHost.removeEventListener("paste", onBrowserPaste);
       ro.disconnect();
       setTermReady(false);
       setSelection(null);
@@ -434,7 +462,7 @@ export function BottomPanel({ fill = false }: { fill?: boolean }) {
       const text = await navigator.clipboard.readText();
       if (!insertIntoInput(text)) notify("Nothing to paste");
     } catch {
-      notify("Could not read clipboard");
+      notify("Could not read clipboard — try Ctrl+V / ⌘V in the terminal");
     }
   }
 

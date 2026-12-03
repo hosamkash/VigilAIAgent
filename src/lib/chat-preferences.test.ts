@@ -29,4 +29,10 @@ describe("chat preferences", () => {
     expect(text).toContain("Modern Standard Arabic");
     expect(text).toContain("thorough");
   });
+
+  it("builds result-only length instructions", () => {
+    const text = buildReplyStyleInstruction("colloquial", "result");
+    expect(text).toContain("RESULT ONLY");
+    expect(text).toContain("1–2");
+  });
 });

@@ -12,7 +12,10 @@
     "tauri": "tauri",
     "test": "vitest run",
     "test:watch": "vitest",
-    "sidecar": "node sidecar/index.mjs"
+    "sidecar": "node sidecar/boot.mjs",
+    "prepare:runtime": "node scripts/prepare-runtime.mjs",
+    "pack:portable": "node scripts/pack-portable.mjs",
+    "dist:win": "python scripts/write-windows-ico.py && tauri build --no-bundle && node scripts/pack-portable.mjs"
   },
   "dependencies": {
     "@cline/sdk": "^0.2.0",

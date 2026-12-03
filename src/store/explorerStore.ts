@@ -1,10 +1,6 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  clearLastWorkspace,
-  readLastWorkspace,
-  rememberProject,
-} from "../lib/recent-projects";
+import { clearLastWorkspace, rememberProject } from "../lib/recent-projects";
 import { ensureProjectRules } from "../lib/project-rules";
 import { listDir, type DirEntryInfo } from "../lib/workspace-fs";
 import { useEditorTabsStore } from "./editorTabsStore";
@@ -69,7 +65,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
       error: null,
       launcherOpen: false,
     });
-    void useWorkspaceIndexStore.getState().rebuild(root);
+    // Indexing is on-demand (StatusBar / @ mention) — never on open.
   },
   addFolder: async (path) => {
     if (!get().root) {
@@ -120,22 +116,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     } catch {
       /* browser preview / command missing */
     }
-    const saved = readLastWorkspace();
-    if (!saved) {
-      set({ loading: false, root: null, launcherOpen: true });
-      return;
-    }
-    set({ loading: true, error: null });
-    try {
-      await get().openWorkspace(saved);
-    } catch (err) {
-      set({
-        loading: false,
-        error: String(err),
-        root: null,
-        launcherOpen: true,
-      });
-    }
+    set({ loading: false, root: null, extraRoots: [], launcherOpen: true });
   },
   toggleExpand: async (path) => {
     const { expanded, children } = get();
@@ -202,9 +183,6 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     try {
       const entries = await listDir(target);
       set((s) => ({ children: { ...s.children, [target]: entries } }));
-      if (!path || path === get().root) {
-        void useWorkspaceIndexStore.getState().rebuild(get().root);
-      }
     } catch (err) {
       set({ error: String(err) });
     }

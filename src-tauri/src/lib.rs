@@ -30,6 +30,51 @@ type HmacSha256 = Hmac<Sha256>;
 pub(crate) const KEYRING_SERVICE: &str = "com.vigil.agent";
 const DEFAULT_SIDECAR_PORT: u16 = 47821;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd;
+}
+
+/// Git Bash on Windows — never WSL `sh` (that costs many seconds per git/rg call).
+fn unix_shell() -> PathBuf {
+    #[cfg(windows)]
+    {
+        static SHELL: OnceLock<PathBuf> = OnceLock::new();
+        return SHELL
+            .get_or_init(|| {
+                const CANDIDATES: &[&str] = &[
+                    r"C:\Program Files\Git\bin\bash.exe",
+                    r"C:\Program Files\Git\usr\bin\bash.exe",
+                    r"C:\Program Files (x86)\Git\bin\bash.exe",
+                ];
+                for c in CANDIDATES {
+                    let p = PathBuf::from(c);
+                    if p.is_file() {
+                        return p;
+                    }
+                }
+                PathBuf::from("bash")
+            })
+            .clone();
+    }
+    #[cfg(not(windows))]
+    PathBuf::from("sh")
+}
+
+fn shell_command(script: &str, cwd: &Path) -> Command {
+    let mut cmd = Command::new(unix_shell());
+    cmd.arg("-c").arg(script).current_dir(cwd);
+    apply_no_window(&mut cmd);
+    cmd
+}
+
 fn sidecar_port() -> u16 {
     static PORT: OnceLock<u16> = OnceLock::new();
     *PORT.get_or_init(|| {
@@ -713,6 +758,25 @@ fn get_api_key_for_sidecar(
     read_api_key_store(&provider)
 }
 
+/// Node on Windows crashes with `EISDIR: lstat 'D:'` / `'C:'` if the script
+/// path uses the `\\?\` extended prefix from `canonicalize()`.
+fn for_node_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        let stripped = raw
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+            .unwrap_or_else(|| raw.into_owned());
+        return PathBuf::from(stripped);
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 fn find_project_root() -> Result<PathBuf, VigilError> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -723,6 +787,7 @@ fn find_project_root() -> Result<PathBuf, VigilError> {
         if let Some(mut dir) = exe.parent().map(Path::to_path_buf) {
             for _ in 0..6 {
                 candidates.push(dir.clone());
+                candidates.push(dir.join("resources"));
                 if !dir.pop() {
                     break;
                 }
@@ -733,15 +798,88 @@ fn find_project_root() -> Result<PathBuf, VigilError> {
     for c in candidates {
         let sidecar = c.join("sidecar").join("index.mjs");
         if sidecar.is_file() {
-            return c
-                .canonicalize()
-                .or_else(|_| Ok(c))
-                .map_err(|e: std::io::Error| VigilError::Message(e.to_string()));
+            let abs = std::fs::canonicalize(&c).unwrap_or(c);
+            return Ok(for_node_path(&abs));
         }
     }
     Err(VigilError::Message(
         "Could not locate sidecar/index.mjs from process cwd/exe".into(),
     ))
+}
+
+fn sidecar_log_path() -> PathBuf {
+    app_support_dir().join("sidecar.log")
+}
+
+fn tail_sidecar_log() -> String {
+    let Ok(raw) = fs::read_to_string(sidecar_log_path()) else {
+        return String::new();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let start = chars.len().saturating_sub(1500);
+    chars[start..].iter().collect()
+}
+
+fn bundled_node_name() -> &'static str {
+    if cfg!(windows) {
+        "node.exe"
+    } else {
+        "node"
+    }
+}
+
+/// Prefer a Node binary shipped with Vigil, then nvm / Program Files.
+/// Users should not need to install Node themselves once runtime is cached.
+fn resolve_node_binary() -> PathBuf {
+    let name = bundled_node_name();
+    let cache = app_support_dir().join("runtime").join(name);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("runtime").join(name));
+            candidates.push(dir.join("resources").join("runtime").join(name));
+            candidates.push(dir.join(name));
+        }
+    }
+    candidates.push(cache.clone());
+    #[cfg(windows)]
+    {
+        if let Ok(link) = std::env::var("NVM_SYMLINK") {
+            candidates.push(PathBuf::from(link).join("node.exe"));
+        }
+        candidates.push(PathBuf::from(r"C:\nvm4w\nodejs\node.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files\nodejs\node.exe"));
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            let home = PathBuf::from(home);
+            candidates.push(home.join(r"AppData\Local\nvm").join("node.exe"));
+            candidates.push(home.join(r"AppData\Roaming\nvm").join("node.exe"));
+        }
+        if let Ok(path) = std::env::var("Path").or_else(|_| std::env::var("PATH")) {
+            for part in path.split(';') {
+                let n = PathBuf::from(part.trim()).join("node.exe");
+                if n.is_file() {
+                    candidates.push(n);
+                }
+            }
+        }
+    }
+    for p in candidates {
+        if !p.is_file() {
+            continue;
+        }
+        if p != cache && !cache.is_file() {
+            if let Some(parent) = cache.parent() {
+                let _ = fs::create_dir_all(parent);
+                let _ = fs::copy(&p, &cache);
+            }
+        }
+        return for_node_path(&p);
+    }
+    PathBuf::from(name)
 }
 
 fn port_open(port: u16) -> bool {
@@ -792,18 +930,123 @@ fn sidecar_accepts_secret(secret_hex: &str, session_id: &str) -> bool {
     buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200")
 }
 
-fn kill_port_holder(port: u16) {
-    let _ = Command::new("lsof")
-        .args(["-ti", &format!("TCP:{port}"), "-sTCP:LISTEN"])
-        .output()
-        .ok()
-        .and_then(|o| {
-            let pids = String::from_utf8_lossy(&o.stdout);
-            for pid in pids.split_whitespace() {
-                let _ = Command::new("kill").args(["-9", pid]).status();
+fn addr_has_port(addr: &str, port: u16) -> bool {
+    if let Some(bracket) = addr.rfind(']') {
+        return addr
+            .get(bracket + 2..)
+            .and_then(|p| p.parse::<u16>().ok())
+            == Some(port);
+    }
+    addr.rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        == Some(port)
+}
+
+/// Parse `netstat -ano` lines for PIDs listening on `port`.
+fn parse_netstat_listening_pids(output: &str, port: u16) -> Vec<u32> {
+    let mut pids = Vec::new();
+    for line in output.lines() {
+        let upper = line.to_ascii_uppercase();
+        if !upper.contains("LISTENING") && !upper.contains("LISTEN") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        if !addr_has_port(cols[1], port) {
+            continue;
+        }
+        if let Ok(pid) = cols[cols.len() - 1].parse::<u32>() {
+            if pid > 4 && !pids.contains(&pid) {
+                pids.push(pid);
             }
-            Some(())
-        });
+        }
+    }
+    pids
+}
+
+fn kill_pid(pid: u32) {
+    if pid <= 4 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
+        apply_no_window(&mut cmd);
+        let _ = cmd.status();
+        return;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+}
+
+fn listener_pids(port: u16) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        let mut netstat = Command::new("netstat");
+        netstat.args(["-ano", "-p", "tcp"]);
+        apply_no_window(&mut netstat);
+        let pids = netstat
+            .output()
+            .ok()
+            .map(|o| parse_netstat_listening_pids(&String::from_utf8_lossy(&o.stdout), port))
+            .unwrap_or_default();
+        if !pids.is_empty() {
+            return pids;
+        }
+        let mut ps = Command::new("powershell");
+        ps.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess"
+            ),
+        ]);
+        apply_no_window(&mut ps);
+        return ps
+            .output()
+            .ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .filter(|pid| *pid > 4)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("lsof")
+            .args(["-ti", &format!("TCP:{port}"), "-sTCP:LISTEN"])
+            .output()
+            .ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .filter(|pid| *pid > 1)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn kill_port_holder(port: u16) {
+    for pid in listener_pids(port) {
+        kill_pid(pid);
+    }
+    for _ in 0..30 {
+        if !port_open(port) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[derive(Serialize)]
@@ -816,7 +1059,7 @@ struct SpawnResult {
 }
 
 fn sidecar_scripts_mtime_ms(root: &std::path::Path) -> Option<u128> {
-    let names = ["index.mjs", "tools.mjs", "browser.mjs", "agent-stream.mjs"];
+    let names = ["boot.mjs", "index.mjs", "tools.mjs", "browser.mjs", "agent-stream.mjs"];
     let mut max_ms: u128 = 0;
     for name in names {
         let path = root.join("sidecar").join(name);
@@ -861,11 +1104,11 @@ fn spawn_sidecar_process(state: &SidecarState) -> Result<SpawnResult, VigilError
 
     if port_open(port) {
         let secret_ok = sidecar_accepts_secret(&state.secret_hex, &launch.session_id);
+        // Only restart when we *know* sidecar sources changed since this process
+        // last spawned. Missing cache (first check) must reuse a healthy process —
+        // otherwise a slow first boot is killed in a loop (127.0.0.1 timeout).
         let code_unchanged = match (script_mtime, cached_mtime) {
             (Some(now), Some(prev)) => now == prev,
-            // First check this launch with an already-running process — restart to
-            // pick up sidecar source edits (browser tools, etc.).
-            (Some(_), None) => false,
             _ => true,
         };
         if secret_ok && code_unchanged {
@@ -888,7 +1131,12 @@ fn spawn_sidecar_process(state: &SidecarState) -> Result<SpawnResult, VigilError
         if let Some(child) = guard.as_mut() {
             match child.try_wait() {
                 Ok(None) => {
-                    if wait_for_port(port, 30) {
+                    if !wait_for_port(port, 30) {
+                        return Err(VigilError::Message(format!(
+                            "Local agent is still starting on 127.0.0.1:{port} (not a remote IP)"
+                        )));
+                    }
+                    if sidecar_accepts_secret(&state.secret_hex, &launch.session_id) {
                         return Ok(SpawnResult {
                             port,
                             session_id: launch.session_id.clone(),
@@ -896,6 +1144,8 @@ fn spawn_sidecar_process(state: &SidecarState) -> Result<SpawnResult, VigilError
                             pid: Some(child.id()),
                         });
                     }
+                    drop(guard);
+                    kill_managed_sidecar(state);
                 }
                 _ => {
                     *guard = None;
@@ -904,28 +1154,61 @@ fn spawn_sidecar_process(state: &SidecarState) -> Result<SpawnResult, VigilError
         }
     }
 
-    let script = root.join("sidecar").join("index.mjs");
-    if !script.is_file() {
+    let boot = root.join("sidecar").join("boot.mjs");
+    let script_rel = if boot.is_file() {
+        PathBuf::from("sidecar").join("boot.mjs")
+    } else {
+        PathBuf::from("sidecar").join("index.mjs")
+    };
+    if !root.join(&script_rel).is_file() {
         return Err(VigilError::Message(format!(
             "sidecar script missing: {}",
-            script.display()
+            root.join(&script_rel).display()
         )));
     }
 
-    let mut cmd = Command::new("node");
-    cmd.arg(&script)
+    let node = resolve_node_binary();
+    let log_path = sidecar_log_path();
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| VigilError::Message(format!("sidecar log: {e}")))?;
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            log,
+            "\n--- spawn {} {} cwd={} ---",
+            node.display(),
+            script_rel.display(),
+            root.display()
+        );
+    }
+    let log_err = log
+        .try_clone()
+        .map_err(|e| VigilError::Message(format!("sidecar log: {e}")))?;
+
+    let mut cmd = Command::new(&node);
+    cmd.arg(&script_rel)
         .current_dir(&root)
         .env("VIGIL_LAUNCH_SECRET", &state.secret_hex)
         .env("VIGIL_SESSION_ID", &launch.session_id)
         .env("VIGIL_SIDECAR_PORT", port.to_string())
-        .env("VIGIL_CWD", &root)
+        .env("VIGIL_CWD", root.as_os_str())
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err));
+    apply_no_window(&mut cmd);
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| VigilError::Message(format!("Failed to spawn sidecar: {e}")))?;
+    let child = cmd.spawn().map_err(|e| {
+        VigilError::Message(format!(
+            "Failed to start local agent with {}: {e}",
+            node.display()
+        ))
+    })?;
     let pid = child.id();
 
     {
@@ -936,9 +1219,29 @@ fn spawn_sidecar_process(state: &SidecarState) -> Result<SpawnResult, VigilError
         *guard = Some(child);
     }
 
-    if !wait_for_port(port, 50) {
+    if !wait_for_port(port, 80) {
+        let log_tail = tail_sidecar_log();
+        let extra = if log_tail.is_empty() {
+            String::new()
+        } else {
+            format!("\n{log_tail}")
+        };
         return Err(VigilError::Message(format!(
-            "Sidecar spawned but did not open 127.0.0.1:{port}"
+            "Local agent did not open 127.0.0.1:{port} (node {}). This is not a wallet/balance issue.{extra}",
+            node.display()
+        )));
+    }
+
+    if !sidecar_accepts_secret(&state.secret_hex, &launch.session_id) {
+        kill_managed_sidecar(state);
+        let log_tail = tail_sidecar_log();
+        let extra = if log_tail.is_empty() {
+            String::new()
+        } else {
+            format!("\n{log_tail}")
+        };
+        return Err(VigilError::Message(format!(
+            "Local agent rejected HMAC on 127.0.0.1:{port}. Close extra Vigil windows (or leftover node on this port) and retry.{extra}"
         )));
     }
 
@@ -957,7 +1260,16 @@ fn spawn_sidecar_process(state: &SidecarState) -> Result<SpawnResult, VigilError
 /// Spawn `node sidecar/index.mjs` with launch secret + HMAC env.
 #[tauri::command]
 fn spawn_sidecar(state: State<'_, SidecarState>) -> Result<SpawnResult, VigilError> {
-    spawn_sidecar_process(&state)
+    match spawn_sidecar_process(&state) {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            if err.to_string().contains("rejected HMAC") {
+                spawn_sidecar_process(&state)
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 fn workspace_override_path() -> PathBuf {
@@ -1421,10 +1733,7 @@ fn rename_path(from: String, to: String) -> Result<(), VigilError> {
 
 #[tauri::command]
 fn run_workspace_command(command: String, cwd: String) -> Result<String, VigilError> {
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .current_dir(&cwd)
+    let output = shell_command(&command, Path::new(&cwd))
         .output()
         .map_err(|e| VigilError::Message(format!("run command: {e}")))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -1487,14 +1796,13 @@ fn start_workspace_command(
     run_id: String,
 ) -> Result<(), VigilError> {
     std::thread::spawn(move || {
-        let child = Command::new("sh")
-            .arg("-c")
-            .arg(&command)
-            .current_dir(&cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+        let child = {
+            let mut cmd = shell_command(&command, Path::new(&cwd));
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd.spawn()
+        };
 
         let mut child = match child {
             Ok(child) => child,
@@ -1598,10 +1906,6 @@ pub fn run() {
             open_folder::collect_cli_folder(),
         )))
         .setup(|app| {
-            let state = app.state::<SidecarState>();
-            if let Err(e) = spawn_sidecar_process(&state) {
-                eprintln!("[vigil] sidecar auto-spawn: {e}");
-            }
             if let Some(dir) = open_folder::collect_cli_folder() {
                 open_folder::register_this_instance(&dir, sidecar_port());
             } else if let Some(dir) = current_workspace_dir_string() {
@@ -1693,6 +1997,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running Vigil AI Agent")
         .run(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+            ) {
+                if let Some(state) = app.try_state::<SidecarState>() {
+                    kill_managed_sidecar(&state);
+                }
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls, .. } = &event {
                 for url in urls {
@@ -1704,6 +2016,7 @@ pub fn run() {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.unminimize();
@@ -1711,5 +2024,26 @@ pub fn run() {
                     let _ = window.set_focus();
                 }
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{addr_has_port, parse_netstat_listening_pids};
+
+    #[test]
+    fn netstat_parses_ipv4_and_ipv6_listeners() {
+        let out = "\
+  TCP    127.0.0.1:47821        0.0.0.0:0              LISTENING       43210\r
+  TCP    [::1]:47821            [::]:0                 LISTENING       43210\r
+  TCP    127.0.0.1:47821        127.0.0.1:51234        ESTABLISHED     99\r
+  TCP    127.0.0.1:80           0.0.0.0:0              LISTENING       4\r
+";
+        assert_eq!(parse_netstat_listening_pids(out, 47821), vec![43210]);
+        assert!(addr_has_port("127.0.0.1:47821", 47821));
+        assert!(addr_has_port("[::1]:47821", 47821));
+        assert!(!addr_has_port("127.0.0.1:478210", 47821));
+    }
 }

@@ -6,15 +6,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { preferNativeDictation } from "../dictation-backend";
 
 type DictationEvent = {
   kind: string;
   text: string;
 };
-
-function isTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
 
 /** Only the instance that started dictation consumes events or stops the session. */
 let dictationOwner = 0;
@@ -53,7 +50,7 @@ export function useNativeLiveDictation({
   locale = "ar-EG",
 }: UseNativeLiveDictationOptions) {
   const [listening, setListening] = useState(false);
-  const [available] = useState(() => isTauri());
+  const [available] = useState(() => preferNativeDictation());
 
   const baseRef = useRef("");
   const committedRef = useRef("");

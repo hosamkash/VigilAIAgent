@@ -39,7 +39,7 @@ export const useGitDecorationStore = create<GitDecorationState>((set, get) => ({
     void get().refresh();
     timer = window.setInterval(() => {
       void get().refresh();
-    }, 4000);
+    }, 12_000);
     if (typeof window !== "undefined" && !listening) {
       listening = true;
       window.addEventListener("vigil:git-changed", onGitChanged);
