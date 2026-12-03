@@ -138,7 +138,7 @@ export function StatusBar() {
       }
     }
     void load();
-    const timer = window.setInterval(() => void load(), 8000);
+    const timer = window.setInterval(() => void load(), 15_000);
     return () => {
       cancel = true;
       window.clearInterval(timer);

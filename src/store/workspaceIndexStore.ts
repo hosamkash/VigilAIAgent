@@ -5,12 +5,7 @@ import {
   rankIndexedFiles,
   type IndexedFile,
 } from "../lib/workspace-index";
-import {
-  parseSymbolHit,
-  rankSymbols,
-  type CodeSymbol,
-} from "../lib/symbol-extract";
-import { runWorkspaceCommand } from "../lib/workspace-fs";
+import { rankSymbols, type CodeSymbol } from "../lib/symbol-extract";
 import {
   ensureLocalCodeIndex,
   getLocalCodeIndexStatus,
@@ -18,13 +13,6 @@ import {
   type CodeIndexSummary,
 } from "../lib/cline-engine";
 import { useAgentSettingsStore } from "./agentSettingsStore";
-
-const SYMBOL_RG =
-  "rg -n --color never " +
-  "-g '*.ts' -g '*.tsx' -g '*.js' -g '*.jsx' -g '*.mjs' -g '*.cjs' -g '*.py' -g '*.rs' " +
-  "-g '!node_modules/**' -g '!dist/**' -g '!build/**' -g '!.git/**' " +
-  "\"\\\\b(export\\\\s+)?(default\\\\s+)?(async\\\\s+)?(function|class|interface|type|const|enum)\\\\s+[A-Za-z_$][\\\\w$]*\" " +
-  ". || true";
 
 interface WorkspaceIndexState {
   root: string | null;
@@ -36,6 +24,7 @@ interface WorkspaceIndexState {
   error: string | null;
   lastIndexedAt: number | null;
   rebuild: (root: string | null) => Promise<void>;
+  rebuildDeep: () => Promise<void>;
   clear: () => void;
   queryFiles: (query: string, limit?: number) => IndexedFile[];
   querySymbols: (query: string, limit?: number) => CodeSymbol[];
@@ -72,27 +61,11 @@ export const useWorkspaceIndexStore = create<WorkspaceIndexState>((set, get) => 
     }
     set({ indexing: true, error: null, root: trimmed });
     try {
-      const paths = await listWorkspaceFiles(trimmed);
+      const paths = await listWorkspaceFiles(trimmed, 8_000);
       const files = buildIndexedFiles(paths, trimmed);
-      let symbols: CodeSymbol[] = [];
-      try {
-        const raw = await runWorkspaceCommand(SYMBOL_RG, trimmed);
-        const seen = new Set<string>();
-        for (const line of raw.split("\n")) {
-          const hit = parseSymbolHit(line, trimmed);
-          if (!hit) continue;
-          const key = `${hit.path}:${hit.name}:${hit.line}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          symbols.push(hit);
-          if (symbols.length >= 8_000) break;
-        }
-      } catch {
-        symbols = [];
-      }
       set({
         files,
-        symbols,
+        symbols: [],
         indexing: false,
         lastIndexedAt: Date.now(),
         error: null,
@@ -104,16 +77,18 @@ export const useWorkspaceIndexStore = create<WorkspaceIndexState>((set, get) => 
       });
     }
 
-    // Local BM25 code index (sidecar) — best-effort, does not block @mentions.
+  },
+  rebuildDeep: async () => {
+    const trimmed = get().root;
+    if (!trimmed || get().semanticIndexing) return;
     set({ semanticIndexing: true });
     try {
       const maxFiles = useAgentSettingsStore.getState().indexMaxFiles;
       const semantic = await ensureLocalCodeIndex(false, { maxFiles });
-      set({
-        semantic,
-        semanticIndexing: false,
-      });
+      if (get().root !== trimmed) return;
+      set({ semantic, semanticIndexing: false });
     } catch (err) {
+      if (get().root !== trimmed) return;
       set({
         semanticIndexing: false,
         error:

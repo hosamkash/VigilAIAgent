@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run prepare:runtime && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -36,7 +36,9 @@
     "resources": [
       "resources/authenticate.swift",
       "resources/verify_password.swift",
-      "resources/dictate_live.swift"
+      "resources/dictate_live.swift",
+      "resources/runtime/*",
+      "../sidecar"
     ],
     "externalBin": [],
     "macOS": {

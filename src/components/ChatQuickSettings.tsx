@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Settings, X } from "lucide-react";
 import {
+  REPLY_LENGTH_OPTIONS,
   voicesForGender,
   type ReplyLength,
   type ReplyTone,
@@ -119,8 +120,11 @@ export function ChatPreferencesFields({ compact = false }: { compact?: boolean }
           value={replyLength}
           onChange={(event) => setReplyLength(event.target.value as ReplyLength)}
         >
-          <option value="brief">Brief</option>
-          <option value="detailed">Detailed</option>
+          {REPLY_LENGTH_OPTIONS.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
         </select>
       </Field>
 

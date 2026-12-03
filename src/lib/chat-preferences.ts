@@ -1,5 +1,11 @@
 export type ReplyTone = "colloquial" | "formal";
-export type ReplyLength = "brief" | "detailed";
+export type ReplyLength = "result" | "brief" | "detailed";
+
+export const REPLY_LENGTH_OPTIONS: { id: ReplyLength; label: string }[] = [
+  { id: "result", label: "Result only (1–2 line comment)" },
+  { id: "brief", label: "Brief" },
+  { id: "detailed", label: "Detailed" },
+];
 export type VoiceGender = "female" | "male";
 
 export type TtsVoiceOption = {
@@ -56,8 +62,10 @@ export function buildReplyStyleInstruction(
       ? "Reply tone: stay in the user's language. For Arabic, use Egyptian colloquial Arabic (amiya Masri). For other languages, use a natural informal spoken style in that same language. Keep code, paths, and technical terms exact."
       : "Reply tone: stay in the user's language with clear formal wording. For Arabic, use Modern Standard Arabic (fusha). For other languages, stay formal and precise in that same language. Keep code, paths, and technical terms exact.";
   const lengthLine =
-    length === "brief"
-      ? "Length: keep replies short and actionable unless the user asks for more detail."
-      : "Length: give thorough, detailed replies with enough explanation and context.";
+    length === "result"
+      ? "Length: RESULT ONLY. After tools finish, report the outcome — what ran, what changed, or what the result was. At most 1–2 short sentences of comment. No recap of steps, no extra explanation, no essays. If the user asks for more detail, then expand."
+      : length === "brief"
+        ? "Length: keep replies short and actionable unless the user asks for more detail."
+        : "Length: give thorough, detailed replies with enough explanation and context.";
   return `${REPLY_LANGUAGE_RULE}\n${toneLine}\n${lengthLine}`;
 }

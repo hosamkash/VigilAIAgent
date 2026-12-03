@@ -4,8 +4,7 @@ import { useExplorerStore } from "../../../store/explorerStore";
 import { useLayoutStore } from "../../../store/layoutStore";
 import { useTerminalStore } from "../../../store/terminalStore";
 import { readTextFile } from "../../../lib/workspace-fs";
-import { useNativeLiveDictation } from "../../../lib/hooks/useNativeLiveDictation";
-import { useSpeechDictation } from "../../../lib/hooks/useSpeechDictation";
+import { useComposerDictation } from "../../../lib/hooks/useComposerDictation";
 import { SpeechDictationMicButton } from "../../SpeechDictationMicButton";
 import {
   deleteRunCommand,
@@ -146,33 +145,21 @@ export function RunSidebar() {
   const aiPromptRef = useRef(aiPrompt);
   aiPromptRef.current = aiPrompt;
 
-  const inTauri =
-    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  const nativeDictation = useNativeLiveDictation({
+  const dictation = useComposerDictation({
     getBaseText: () => aiPromptRef.current,
     onText: setAiPrompt,
     onError: (msg) => setError(msg),
   });
-  const webDictation = useSpeechDictation({
-    getBaseText: () => aiPromptRef.current,
-    onText: setAiPrompt,
-    mode: "append",
-    stopOnSilence: false,
-  });
-  const listening = inTauri
-    ? nativeDictation.listening
-    : webDictation.listening;
+  const listening = dictation.listening;
 
   function stopDictation() {
-    if (inTauri) void nativeDictation.stop();
-    else webDictation.stop();
+    void dictation.stop();
   }
 
   function toggleDictation() {
     if (busy || aiBusy) return;
     setError(null);
-    if (inTauri) nativeDictation.toggle();
-    else webDictation.toggle();
+    dictation.toggle();
   }
 
   const refreshDb = useCallback(async () => {

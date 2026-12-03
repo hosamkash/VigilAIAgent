@@ -22,6 +22,7 @@ import { useEditorTabsStore } from "../../store/editorTabsStore";
 import { useExplorerStore } from "../../store/explorerStore";
 import { useLayoutStore } from "../../store/layoutStore";
 import { formatUsd, useCostStore } from "../../store/costStore";
+import appIcon from "../../../src-tauri/icons/32x32.png";
 
 function isTextField(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -364,6 +365,13 @@ export function MenuBar() {
       role="menubar"
       aria-label="Application menu"
     >
+      <img
+        src={appIcon}
+        alt=""
+        width={16}
+        height={16}
+        className="mx-1 h-4 w-4 shrink-0 object-contain"
+      />
       {menus.map((menu) => (
         <TopMenuButton
           key={menu.id}
@@ -417,7 +425,10 @@ export function MenuBar() {
             className="w-80 rounded-lg border border-[var(--vigil-border)] bg-[var(--vigil-panel)] p-4 shadow-lg"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <div className="text-sm font-semibold">Vigil AI Agent</div>
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <img src={appIcon} alt="" className="h-6 w-6 object-contain" />
+              Vigil AI Agent
+            </div>
             <p className="mt-1 text-[12px] text-[var(--vigil-muted)]">Version 4.0.0</p>
             <p className="mt-2 text-[12px]">Personal desktop AI coding agent.</p>
             <button

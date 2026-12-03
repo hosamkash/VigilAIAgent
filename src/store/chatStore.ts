@@ -45,7 +45,11 @@ function loadReplyTone(): ReplyTone {
 }
 
 function loadReplyLength(): ReplyLength {
-  return readStorage(CHAT_LENGTH_KEY) === "detailed" ? "detailed" : "brief";
+  const saved = readStorage(CHAT_LENGTH_KEY);
+  if (saved === "result" || saved === "brief" || saved === "detailed") {
+    return saved;
+  }
+  return "brief";
 }
 
 function loadVoiceGender(): VoiceGender {
